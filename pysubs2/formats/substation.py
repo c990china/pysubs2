@@ -62,6 +62,39 @@ EVENT_FIELDS = {
     "ssa": ["marked", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
 }
 
+#: Field names that may appear in a declared ``Format:`` line, per section.
+#: Unknown names are kept as ``None`` placeholders so column positions hold.
+KNOWN_STYLE_FIELDS = {"name"} | set(STYLE_FIELDS["ass"]) | set(STYLE_FIELDS["ssa"])
+KNOWN_EVENT_FIELDS = set(EVENT_FIELDS["ass"]) | set(EVENT_FIELDS["ssa"])
+
+
+def _parse_format_line(rest: str, known_fields: set[str]) -> list[str | None]:
+    """Parse the field list of a ``Format:`` line into internal field names."""
+    fields: list[str | None] = []
+    for raw_name in rest.split(","):
+        name = raw_name.strip().lower().replace(" ", "").replace("colour", "color")
+        if name == "actor":
+            name = "name"
+        fields.append(name if name in known_fields else None)
+    return fields
+
+
+def _split_declared_fields(rest: str, fields: list[str | None], free_field: str) -> list[str]:
+    """
+    Split a Dialogue/Comment value according to the declared field order.
+
+    The free-text field (``text``) may contain commas, so fields before it
+    are split from the left and fields after it from the right.
+    """
+    if free_field not in fields:
+        return rest.split(",", len(fields) - 1)
+    index = fields.index(free_field)
+    trailing = len(fields) - index - 1
+    parts = rest.split(",", index)
+    if trailing and len(parts) == index + 1:
+        parts = parts[:-1] + parts[-1].rsplit(",", trailing)
+    return parts
+
 #: Largest timestamp allowed in SubStation, ie. 9:59:59.99.
 MAX_REPRESENTABLE_TIME = make_time(h=10) - 10
 
@@ -217,6 +250,12 @@ class SubstationFormat(FormatBase):
         inside_aegisub_section = False
         inside_font_section = False
         inside_graphic_section = False
+        inside_styles_section = False
+        inside_events_section = False
+        # Declared field order from Format: lines; defaults are the
+        # conventional order used when a file declares none.
+        style_fields: list[str | None] = ["name", *STYLE_FIELDS[format_]]
+        event_fields: list[str | None] = list(EVENT_FIELDS[format_])
         current_attachment_name = None
         current_attachment_lines_buffer: list[str] = []
         current_attachment_is_font = None
@@ -230,6 +269,8 @@ class SubstationFormat(FormatBase):
                 inside_aegisub_section = "Aegisub" in line
                 inside_font_section = "Fonts" in line
                 inside_graphic_section = "Graphics" in line
+                inside_styles_section = "Styles" in line
+                inside_events_section = "Events" in line
             elif inside_info_section or inside_aegisub_section:
                 if line.startswith(";"):
                     continue  # skip comments
@@ -265,17 +306,29 @@ class SubstationFormat(FormatBase):
                 elif line:
                     # add non-empty line to current buffer
                     current_attachment_lines_buffer.append(line)
+            elif line.startswith("Format:"):
+                _, rest = line.split(":", 1)
+                if inside_styles_section:
+                    style_fields = _parse_format_line(rest, KNOWN_STYLE_FIELDS)
+                elif inside_events_section:
+                    event_fields = _parse_format_line(rest, KNOWN_EVENT_FIELDS)
+                elif "fontname" in rest.lower():
+                    style_fields = _parse_format_line(rest, KNOWN_STYLE_FIELDS)
+                else:
+                    event_fields = _parse_format_line(rest, KNOWN_EVENT_FIELDS)
             elif line.startswith("Style:"):
                 _, rest = line.split(":", 1)
-                buf = rest.strip().split(",")
-                name, *raw_fields = buf
-                field_dict = {f: cls._string_to_field(f, v, format_) for f, v in zip(STYLE_FIELDS[format_], raw_fields)}
+                raw_fields = rest.strip().split(",")
+                field_dict = {f: cls._string_to_field(f, v, format_)
+                              for f, v in zip(style_fields, raw_fields) if f is not None and f != "name"}
+                name = next((v.strip() for f, v in zip(style_fields, raw_fields) if f == "name"), "Default")
                 sty = SSAStyle(**field_dict)
                 subs.styles[name] = sty
             elif line.startswith(("Dialogue:", "Comment:")):
                 ev_type, rest = line.split(":", 1)
-                raw_fields = rest.strip().split(",", len(EVENT_FIELDS[format_])-1)
-                field_dict = {f: cls._string_to_field(f, v, format_) for f, v in zip(EVENT_FIELDS[format_], raw_fields)}
+                raw_fields = _split_declared_fields(rest.strip(), event_fields, "text")
+                field_dict = {f: cls._string_to_field(f, v, format_)
+                              for f, v in zip(event_fields, raw_fields) if f is not None}
                 field_dict["type"] = ev_type
                 ev = SSAEvent(**field_dict)
                 subs.events.append(ev)
