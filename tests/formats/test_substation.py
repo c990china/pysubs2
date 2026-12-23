@@ -534,3 +534,53 @@ def test_empty_layer_issue_87() -> None:
     with pytest.warns(SubtitleAttributeWarning, match="Failed to parse layer"):
         subs = SSAFile.from_string(ASS_EMPTY_LAYERS_ISSUE_87)
     assert subs[0].layer == 0
+
+
+def test_nonstandard_event_format_order_issue_121() -> None:
+    # regression test for #121: the Format: line declares Start/End first
+    # and swaps Name/Effect; fields must be mapped by name, not position
+    # against the conventional order.
+    text = dedent("""\
+    [Script Info]
+    ScriptType: v4.00+
+
+    [V4+ Styles]
+    Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+    Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1
+
+    [Events]
+    Format: Start, End, Layer, Style, Effect, Name, MarginL, MarginR, MarginV, Text
+    Dialogue: 0:00:05.00,0:00:07.00,0,Default,fx1,alice,0,0,0,Hello, world
+    Dialogue: 0:00:08.00,0:00:09.00,0,Default,,bob,0,0,0,Second line
+    """)
+
+    subs = SSAFile.from_string(text, "ass")
+    assert [(e.start, e.end, e.text) for e in subs] == [
+        (make_time(s=5), make_time(s=7), "Hello, world"),
+        (make_time(s=8), make_time(s=9), "Second line"),
+    ]
+    assert subs[0].style == "Default"
+    assert subs[0].name == "alice"
+    assert subs[0].effect == "fx1"
+    assert subs[1].name == "bob"
+
+
+def test_nonstandard_style_format_order_issue_121() -> None:
+    text = dedent("""\
+    [Script Info]
+    ScriptType: v4.00+
+
+    [V4+ Styles]
+    Format: Fontsize, Name, Fontname, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+    Style: 20,Default,Arial,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1
+
+    [Events]
+    Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+    Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,,Hello
+    """)
+
+    subs = SSAFile.from_string(text, "ass")
+    assert subs.styles["Default"].fontname == "Arial"
+    assert subs.styles["Default"].fontsize == 20
+    assert subs.styles["Default"].bold
+    assert subs[0].text == "Hello"
